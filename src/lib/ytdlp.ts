@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { parseAlibabaWithBrowser, isAlibabaUrl } from "./alibaba-browser";
+import { isBbibiUrl, resolveBbibi } from "./bbibi";
 import { parseDouyinWithBrowser, isDouyinUrl } from "./douyin-browser";
 import type { BrowserMedia, VideoFormat, VideoInfo } from "./types";
 
@@ -42,9 +43,19 @@ export async function parseVideoInfo(url: string, signal?: AbortSignal): Promise
     return parseAlibabaWithBrowser(url, signal);
   }
 
+  // bbibi.cc 的播放地址写在页面 JS 变量里，先解析出 m3u8 再交给 yt-dlp。
+  let targetUrl = url;
+  let siteTitle: string | undefined;
+  if (isBbibiUrl(url)) {
+    const resolved = await resolveBbibi(url, signal);
+    signal?.throwIfAborted();
+    targetUrl = resolved.streamUrl;
+    siteTitle = resolved.title;
+  }
+
   let result: RunResult;
   try {
-    result = await runYtdlp(withCookies(["-J", "--no-playlist", "--no-warnings", url]), signal);
+    result = await runYtdlp(withCookies(["-J", "--no-playlist", "--no-warnings", targetUrl]), signal);
   } catch (error) {
     signal?.throwIfAborted();
     if (isDouyinUrl(url) && isDouyinBrowserFallbackError(error)) {
@@ -60,8 +71,8 @@ export async function parseVideoInfo(url: string, signal?: AbortSignal): Promise
   }
 
   return {
-    url,
-    title: raw.title || "未命名视频",
+    url: targetUrl,
+    title: siteTitle || raw.title || "未命名视频",
     thumbnail: raw.thumbnail,
     duration: raw.duration,
     formats: mapFormats(raw.formats || []),
