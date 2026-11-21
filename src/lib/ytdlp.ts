@@ -85,6 +85,7 @@ export async function downloadVideo(options: {
   formatId?: string;
   outputDir: string;
   fileBaseName: string;
+  continueDownload?: boolean;
   signal?: AbortSignal;
   onProgress?: (progress: DownloadProgress) => void;
 }): Promise<string> {
@@ -100,23 +101,12 @@ export async function downloadVideo(options: {
   }
 
   const outputTemplate = path.join(options.outputDir, `${options.fileBaseName}.%(ext)s`);
-  const args = [
-    "--no-playlist",
-    "--newline",
-    "--no-part",
-    "--merge-output-format",
-    "mp4",
-    "-o",
+  const finalArgs = buildDownloadArgs({
+    url: options.url,
+    formatId: options.formatId,
     outputTemplate,
-  ];
-
-  if (options.formatId) {
-    args.push("-f", options.formatId);
-  } else {
-    args.push("-f", "bv*+ba/b");
-  }
-  args.push(options.url);
-  const finalArgs = withCookies(args);
+    continueDownload: options.continueDownload,
+  });
 
   return new Promise((resolve, reject) => {
     const child = spawn("yt-dlp", finalArgs, { stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
@@ -265,6 +255,7 @@ export function buildDownloadArgs(input: {
   url: string;
   formatId?: string;
   outputTemplate: string;
+  continueDownload?: boolean;
 }): string[] {
   const args = [
     "--no-playlist",
@@ -275,6 +266,9 @@ export function buildDownloadArgs(input: {
     "-o",
     input.outputTemplate,
   ];
+  if (input.continueDownload) {
+    args.push("--continue");
+  }
   args.push("-f", input.formatId || "bv*+ba/b");
   args.push(input.url);
   return withCookies(args);

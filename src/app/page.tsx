@@ -661,7 +661,7 @@ function TaskCard({
             onClick={onDownload}
             type="button"
           >
-            加入下载队列
+            {item.status === "failed" ? "重试下载" : "加入下载队列"}
           </button>
         ) : item.status === "parse_failed" ? (
           <button

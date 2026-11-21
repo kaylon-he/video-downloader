@@ -45,6 +45,7 @@ export async function createDownloadTask(input: {
   thumbnail?: string;
   duration?: number;
   browserMedia?: BrowserMedia;
+  fileId?: string;
 }): Promise<DownloadTask> {
   await fs.mkdir(getStorageDir(), { recursive: true });
 
@@ -54,6 +55,8 @@ export async function createDownloadTask(input: {
     url: input.url,
     browserMedia: input.browserMedia,
     formatId: input.formatId,
+    // 中断重试时复用原 fileId，yt-dlp 才能接着原文件续传。
+    fileId: input.fileId,
     status: "pending",
     progress: 0,
     createdAt: now,
@@ -88,6 +91,16 @@ export function getTask(taskId: string): DownloadTask | undefined {
 export function getTaskByFileId(fileId: string): DownloadTask | undefined {
   const taskId = store.fileToTask.get(fileId);
   return taskId ? store.tasks.get(taskId) : undefined;
+}
+
+/**
+ * 判断任务是否真的还在内存队列里跑。
+ * 服务重启或进程被杀后，历史记录可能停留在 running，但这里会返回 false。
+ */
+export function isActiveTask(taskId?: string): boolean {
+  if (!taskId) return false;
+  const task = store.tasks.get(taskId);
+  return task?.status === "pending" || task?.status === "running";
 }
 
 export async function cancelDownloadTask(taskId: string): Promise<void> {
@@ -125,7 +138,7 @@ async function drainQueue(): Promise<void> {
 }
 
 async function runTask(task: DownloadTask, signal: AbortSignal): Promise<void> {
-  const fileId = randomUUID();
+  const fileId = task.fileId || randomUUID();
   store.fileToTask.set(fileId, task.id);
 
   updateTask(task.id, {
@@ -142,6 +155,7 @@ async function runTask(task: DownloadTask, signal: AbortSignal): Promise<void> {
       formatId: task.formatId,
       outputDir: getStorageDir(),
       fileBaseName: fileId,
+      continueDownload: Boolean(task.fileId),
       signal,
       onProgress: (progress) => {
         updateTask(task.id, {

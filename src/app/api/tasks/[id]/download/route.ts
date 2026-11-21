@@ -1,5 +1,8 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { NextResponse } from "next/server";
 import { getHistoryItem } from "@/lib/history";
+import { getStorageDir } from "@/lib/storage";
 import { createDownloadTask } from "@/lib/tasks";
 import { fail, ok } from "@/lib/types";
 import { validateFormatId, ValidationError } from "@/lib/validate";
@@ -37,6 +40,8 @@ export async function POST(request: Request, { params }: { params: { id: string 
       thumbnail: item.thumbnail,
       duration: item.duration,
       browserMedia: item.browserMedia,
+      // 中断任务若还留有半成品文件，复用原 fileId 让 yt-dlp 续传。
+      fileId: await findPartialFileId(item.fileId),
     });
 
     return NextResponse.json(ok({ taskId: task.id, task }));
@@ -46,5 +51,17 @@ export async function POST(request: Request, { params }: { params: { id: string 
     }
     const message = error instanceof Error ? error.message : "创建下载任务失败";
     return NextResponse.json(fail("INTERNAL_ERROR", "创建下载任务失败", message), { status: 500 });
+  }
+}
+
+/** 只在中途文件确实存在且非空时才复用 fileId，避免误把完整文件当半成品。 */
+async function findPartialFileId(fileId?: string): Promise<string | undefined> {
+  if (!fileId) return undefined;
+  const candidate = path.join(getStorageDir(), `${fileId}.mp4`);
+  try {
+    const stat = await fs.stat(candidate);
+    return stat.size > 0 ? fileId : undefined;
+  } catch {
+    return undefined;
   }
 }
