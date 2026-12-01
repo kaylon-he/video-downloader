@@ -1,6 +1,6 @@
 "use client";
 
-import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { ChangeEvent, DragEvent, FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { ApiResponse, HistoryItem, RecordStatus } from "@/lib/types";
 
 type ActiveTab = "download" | "upload";
@@ -26,14 +26,25 @@ export default function Home({ searchParams }: HomeProps) {
   const [uploadSubmitting, setUploadSubmitting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadSpeed, setUploadSpeed] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
   const [error, setError] = useState("");
   const [uploadError, setUploadError] = useState("");
   const [uploadFiles, setUploadFiles] = useState<File[]>([]);
   const [playingItem, setPlayingItem] = useState<HistoryItem | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeCount = useMemo(
     () => items.filter((item) => ["parsing", "pending", "running"].includes(item.status)).length,
     [items],
+  );
+
+  const inputLineCount = useMemo(
+    () =>
+      input
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean).length,
+    [input],
   );
 
   const statusText = useMemo(() => {
@@ -45,6 +56,8 @@ export default function Home({ searchParams }: HomeProps) {
     if (activeCount > 0) return `${activeCount} 个下载任务运行中`;
     return `${items.length} 个下载任务`;
   }, [activeCount, activeTab, items.length, loading, uploadItems.length, uploadLoading]);
+
+  const isCurrentTabLoading = activeTab === "upload" ? uploadLoading : loading;
 
   useEffect(() => {
     void loadTasks();
@@ -220,6 +233,38 @@ export default function Home({ searchParams }: HomeProps) {
     setUploadFiles(Array.from(event.target.files || []));
   }
 
+  function handleDragOver(event: DragEvent<HTMLLabelElement>) {
+    event.preventDefault();
+    if (!uploadSubmitting) {
+      setIsDragging(true);
+    }
+  }
+
+  function handleDragLeave(event: DragEvent<HTMLLabelElement>) {
+    event.preventDefault();
+    setIsDragging(false);
+  }
+
+  function handleDrop(event: DragEvent<HTMLLabelElement>) {
+    event.preventDefault();
+    setIsDragging(false);
+    if (uploadSubmitting) {
+      return;
+    }
+    const droppedFiles = Array.from(event.dataTransfer.files || []);
+    if (droppedFiles.length > 0) {
+      setUploadError("");
+      setUploadFiles(droppedFiles);
+    }
+  }
+
+  function handleClearSelectedFiles() {
+    setUploadFiles([]);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  }
+
   async function handleUpload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -322,39 +367,65 @@ export default function Home({ searchParams }: HomeProps) {
     }
     uploadListRevision.current += 1;
     setUploadItems((current) => current.filter((currentItem) => currentItem.id !== item.id));
+    if (playingItem?.id === item.id) {
+      setPlayingItem(null);
+    }
     await loadUploads();
   }
 
   return (
-    <main className="min-h-screen bg-[var(--color-bg)] px-4 py-4 text-[var(--color-fg)] sm:px-6 lg:px-8">
-      <div className="mx-auto flex min-h-[calc(100vh-32px)] w-full max-w-6xl flex-col gap-4">
-        <header className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3">
-          <div className="min-w-0">
-            <h1 className="text-xl font-semibold">Video Downloader</h1>
-            <p className="status-line text-sm text-[var(--color-muted)]">{statusText}</p>
+    <main className="min-h-screen px-4 py-5 text-[var(--color-fg)] sm:px-6 sm:py-7 lg:px-8">
+      <div className="mx-auto flex min-h-[calc(100vh-56px)] w-full max-w-5xl flex-col gap-5">
+        <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--color-border)] bg-white/90 px-5 py-4 shadow-[0_1px_2px_rgba(15,23,20,0.04)] backdrop-blur-sm">
+          <div className="flex min-w-0 items-center gap-3.5">
+            <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-[var(--color-brand)] to-[var(--color-brand-strong)] text-white shadow-sm">
+              <BrandIcon />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-lg font-semibold tracking-tight text-[var(--color-fg)] sm:text-xl">
+                Video Downloader
+              </h1>
+              <div className="status-line mt-0.5 flex items-center gap-2 text-xs text-[var(--color-muted)] sm:text-sm">
+                <span className="relative flex h-2 w-2 shrink-0">
+                  {activeCount > 0 ? (
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--color-brand)] opacity-75" />
+                  ) : null}
+                  <span
+                    className={`relative inline-flex h-2 w-2 rounded-full ${
+                      activeCount > 0 ? "bg-[var(--color-brand)]" : "bg-[var(--color-subtle)]"
+                    }`}
+                  />
+                </span>
+                <span className="truncate">{statusText}</span>
+              </div>
+            </div>
           </div>
+
           <button
-            className="min-h-11 rounded-md border border-[var(--color-border)] px-4 text-sm font-medium transition hover:bg-[var(--color-panel)]"
+            className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-panel)] px-3.5 text-sm font-medium text-[var(--color-fg)] shadow-sm transition hover:border-[var(--color-border-strong)] hover:bg-[var(--color-bg)] active:scale-[0.98]"
             onClick={() => void refreshCurrentTab()}
             type="button"
           >
-            刷新
+            <RefreshIcon spinning={isCurrentTabLoading} />
+            <span>刷新</span>
           </button>
         </header>
 
         <nav
           aria-label="页面功能"
-          className="grid grid-cols-2 gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-2 sm:gap-3 sm:p-3"
+          className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5"
         >
           <TabButton
             active={activeTab === "download"}
             count={items.length}
+            icon={<DownloadTabIcon />}
             label="视频下载"
             onClick={() => selectTab("download")}
           />
           <TabButton
             active={activeTab === "upload"}
             count={uploadItems.length}
+            icon={<UploadTabIcon />}
             label="视频上传"
             onClick={() => selectTab("upload")}
           />
@@ -362,40 +433,59 @@ export default function Home({ searchParams }: HomeProps) {
 
         {activeTab === "download" ? (
           <>
-            <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-panel)] p-4 sm:p-6">
-              <form className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto]" onSubmit={handleCreateTasks}>
-                <label className="min-w-0">
-                  <span className="mb-2 block text-sm font-medium text-[var(--color-muted)]">
+            <section className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-panel)] p-5 shadow-[0_1px_3px_rgba(15,23,20,0.04)] sm:p-6">
+              <form className="flex flex-col gap-4" onSubmit={handleCreateTasks}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-sm font-semibold text-[var(--color-fg)]" htmlFor="video-urls-input">
                     视频链接
-                  </span>
+                  </label>
+                  <div className="flex items-center gap-2 text-xs text-[var(--color-muted)]">
+                    {inputLineCount > 0 ? (
+                      <>
+                        <span className="rounded-full bg-[var(--color-brand-tint)] px-2.5 py-0.5 font-medium text-[var(--color-brand)] tabular-nums">
+                          已输入 {inputLineCount} 条链接
+                        </span>
+                        <button
+                          className="rounded-md px-2 py-0.5 text-[var(--color-muted)] transition hover:bg-[var(--color-surface)] hover:text-[var(--color-fg)]"
+                          onClick={() => setInput("")}
+                          type="button"
+                        >
+                          清空
+                        </button>
+                      </>
+                    ) : (
+                      <span>支持单条或多行批量粘贴</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
                   <textarea
-                    className="min-h-28 w-full resize-y rounded-md border border-[var(--color-border)] bg-white px-4 py-3 text-base outline-none transition focus:border-[var(--color-brand)] focus:ring-4 focus:ring-[var(--color-brand-soft)]"
+                    id="video-urls-input"
+                    className="min-h-28 w-full resize-y rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] px-4 py-3 text-sm leading-relaxed text-[var(--color-fg)] placeholder:text-[var(--color-subtle)] outline-none transition focus:border-[var(--color-brand)] focus:bg-white focus:ring-4 focus:ring-[var(--color-brand-soft)] sm:text-base"
                     placeholder="每行一个链接，也可以只填一个链接"
                     value={input}
                     onChange={(event) => setInput(event.target.value)}
                   />
-                </label>
-                <button
-                  className="self-center rounded-md bg-[var(--color-brand)] px-5 py-3 font-medium text-white transition hover:bg-[var(--color-brand-strong)] disabled:cursor-not-allowed disabled:opacity-50"
-                  disabled={submitting || !input.trim()}
-                  type="submit"
-                >
-                  {submitting ? "创建中" : "创建解析任务"}
-                </button>
+                  <button
+                    className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-[var(--color-brand)] px-6 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-[var(--color-brand-strong)] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 sm:text-base"
+                    disabled={submitting || !input.trim()}
+                    type="submit"
+                  >
+                    <SparkIcon />
+                    <span>{submitting ? "创建中" : "创建解析任务"}</span>
+                  </button>
+                </div>
               </form>
 
-              {error ? (
-                <div className="mt-4 rounded-md border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-4 py-3 text-sm text-[var(--color-danger)]">
-                  {error}
-                </div>
-              ) : null}
+              {error ? <ErrorBanner message={error} /> : null}
             </section>
 
-            <section className="min-w-0 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel)] p-4 sm:p-6">
+            <section className="min-w-0 flex-1 rounded-2xl border border-[var(--color-border)] bg-[var(--color-panel)] p-5 shadow-[0_1px_3px_rgba(15,23,20,0.04)] sm:p-6">
               <ListHeader loading={loading} title="下载列表" total={items.length} />
 
               {items.length > 0 ? (
-                <div className="mt-5 grid gap-3">
+                <div className="mt-5 grid gap-3.5">
                   {items.map((item) => (
                     <TaskCard
                       key={item.id}
@@ -413,77 +503,135 @@ export default function Home({ searchParams }: HomeProps) {
                   ))}
                 </div>
               ) : (
-                <EmptyList label={loading ? "正在读取下载任务…" : "暂无下载任务"} />
+                <EmptyList
+                  hint="在上方粘贴视频链接并点击「创建解析任务」开始下载"
+                  label={loading ? "正在读取下载任务…" : "暂无下载任务"}
+                />
               )}
             </section>
           </>
         ) : (
           <>
-            <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-panel)] p-4 sm:p-6">
-              <form className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto]" onSubmit={handleUpload}>
-                <label className="min-w-0">
-                  <span className="mb-2 block text-sm font-medium text-[var(--color-muted)]">
-                    本地视频
-                  </span>
-                  <input
-                    accept="video/*,.mp4,.mkv,.webm,.mov,.m4v"
-                    disabled={uploadSubmitting}
-                    className="block w-full rounded-md border border-[var(--color-border)] bg-white px-4 py-3 text-sm outline-none transition file:mr-4 file:rounded-md file:border-0 file:bg-[var(--color-ink)] file:px-4 file:py-2 file:text-sm file:font-medium file:text-white focus:border-[var(--color-brand)] focus:ring-4 focus:ring-[var(--color-brand-soft)]"
-                    multiple
-                    onChange={handleUploadFilesChange}
-                    type="file"
-                  />
-                  {uploadSubmitting ? (
-                    <div className="mt-3" aria-live="polite">
-                      <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-sm text-[var(--color-muted)]">
-                        <span>{uploadProgress >= 100 ? "文件已传完，正在保存记录…" : "正在上传视频…"}</span>
-                        <span className="tabular-nums">
-                          {uploadProgress < 100 ? `上传速度 ${formatBytes(uploadSpeed)}/s · ` : ""}{uploadProgress}%
-                        </span>
-                      </div>
-                      <div
-                        aria-label="上传进度"
-                        aria-valuemax={100}
-                        aria-valuemin={0}
-                        aria-valuenow={uploadProgress}
-                        className="h-2 overflow-hidden rounded-full bg-[var(--color-track)]"
-                        role="progressbar"
+            <section className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-panel)] p-5 shadow-[0_1px_3px_rgba(15,23,20,0.04)] sm:p-6">
+              <form className="flex flex-col gap-4" onSubmit={handleUpload}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-[var(--color-fg)]">本地视频</span>
+                  {uploadFiles.length > 0 && !uploadSubmitting ? (
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="rounded-full bg-[var(--color-brand-tint)] px-2.5 py-0.5 font-medium text-[var(--color-brand)] tabular-nums">
+                        {uploadFiles.length} 个文件待上传
+                      </span>
+                      <button
+                        className="rounded-md px-2 py-0.5 text-[var(--color-muted)] transition hover:bg-[var(--color-surface)] hover:text-[var(--color-fg)]"
+                        onClick={handleClearSelectedFiles}
+                        type="button"
                       >
-                        <div
-                          className="h-full rounded-full bg-[var(--color-brand)] transition-[width] duration-200"
-                          style={{ width: `${uploadProgress}%` }}
-                        />
-                      </div>
+                        清除
+                      </button>
                     </div>
                   ) : (
-                    <p className="status-line mt-2 text-sm text-[var(--color-muted)]">
-                      {uploadFiles.length > 0
-                        ? `${uploadFiles.length} 个文件待上传`
-                        : "支持 mp4、mkv、webm、mov、m4v"}
-                    </p>
+                    <span className="text-xs text-[var(--color-muted)]">支持 mp4、mkv、webm、mov、m4v</span>
                   )}
-                </label>
-                <button
-                  className="self-center rounded-md bg-[var(--color-brand)] px-5 py-3 font-medium text-white transition hover:bg-[var(--color-brand-strong)] disabled:cursor-not-allowed disabled:opacity-50"
-                  disabled={uploadSubmitting || uploadFiles.length === 0}
-                  type="submit"
-                >
-                  {uploadSubmitting ? "上传中" : "上传视频"}
-                </button>
+                </div>
+
+                <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center">
+                  <label
+                    className={`group relative flex min-h-28 cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-5 py-5 text-center transition ${
+                      isDragging
+                        ? "border-[var(--color-brand)] bg-[var(--color-brand-tint)]"
+                        : "border-[var(--color-border-strong)] bg-[var(--color-bg)] hover:border-[var(--color-brand)] hover:bg-[var(--color-brand-tint)]"
+                    } ${uploadSubmitting ? "cursor-not-allowed opacity-70" : ""}`}
+                    onDragLeave={handleDragLeave}
+                    onDragOver={handleDragOver}
+                    onDrop={handleDrop}
+                  >
+                    <input
+                      ref={fileInputRef}
+                      accept="video/*,.mp4,.mkv,.webm,.mov,.m4v"
+                      className="sr-only"
+                      disabled={uploadSubmitting}
+                      multiple
+                      onChange={handleUploadFilesChange}
+                      type="file"
+                    />
+                    <div className="mb-2 grid h-10 w-10 place-items-center rounded-full bg-white text-[var(--color-brand)] shadow-sm ring-1 ring-[var(--color-border)] transition group-hover:scale-105">
+                      <UploadCloudIcon />
+                    </div>
+                    <p className="text-sm font-medium text-[var(--color-fg)]">
+                      点击选择或拖拽视频文件到此处
+                    </p>
+                    <p className="mt-1 text-xs text-[var(--color-muted)]">
+                      {uploadFiles.length > 0
+                        ? `已选择 ${uploadFiles.length} 个文件，共 ${formatBytes(uploadFiles.reduce((sum, file) => sum + file.size, 0))}`
+                        : "支持多选批量上传，上传后可直接在线播放"}
+                    </p>
+                  </label>
+
+                  <button
+                    className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-[var(--color-brand)] px-6 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-[var(--color-brand-strong)] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 sm:text-base"
+                    disabled={uploadSubmitting || uploadFiles.length === 0}
+                    type="submit"
+                  >
+                    <UploadTabIcon />
+                    <span>{uploadSubmitting ? "上传中" : "上传视频"}</span>
+                  </button>
+                </div>
+
+                {uploadFiles.length > 0 && !uploadSubmitting ? (
+                  <div className="flex flex-wrap gap-2">
+                    {uploadFiles.map((file, index) => (
+                      <span
+                        key={`${file.name}-${file.size}-${index}`}
+                        className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] px-2.5 py-1 text-xs text-[var(--color-fg)]"
+                      >
+                        <FilmIcon />
+                        <span className="truncate max-w-[220px]">{file.name}</span>
+                        <span className="shrink-0 text-[var(--color-muted)] tabular-nums">
+                          {formatBytes(file.size)}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+
+                {uploadSubmitting ? (
+                  <div
+                    className="rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] p-4"
+                    aria-live="polite"
+                  >
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm">
+                      <span className="font-medium text-[var(--color-fg)]">
+                        {uploadProgress >= 100 ? "文件已传完，正在保存记录…" : "正在上传视频…"}
+                      </span>
+                      <span className="font-medium text-[var(--color-brand)] tabular-nums">
+                        {uploadProgress < 100 ? `上传速度 ${formatBytes(uploadSpeed)}/s · ` : ""}{uploadProgress}%
+                      </span>
+                    </div>
+                    <div
+                      aria-label="上传进度"
+                      aria-valuemax={100}
+                      aria-valuemin={0}
+                      aria-valuenow={uploadProgress}
+                      className="h-2.5 overflow-hidden rounded-full bg-[var(--color-track)]"
+                      role="progressbar"
+                    >
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-[var(--color-brand)] to-[var(--color-success)] transition-[width] duration-200"
+                        style={{ width: `${uploadProgress}%` }}
+                      />
+                    </div>
+                  </div>
+                ) : null}
               </form>
 
-              {uploadError ? (
-                <div className="mt-4 rounded-md border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-4 py-3 text-sm text-[var(--color-danger)]">
-                  {uploadError}
-                </div>
-              ) : null}
+              {uploadError ? <ErrorBanner message={uploadError} /> : null}
             </section>
 
-            <section className="min-w-0 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel)] p-4 sm:p-6">
+            <section className="min-w-0 flex-1 rounded-2xl border border-[var(--color-border)] bg-[var(--color-panel)] p-5 shadow-[0_1px_3px_rgba(15,23,20,0.04)] sm:p-6">
               <ListHeader loading={uploadLoading} title="上传列表" total={uploadItems.length} />
 
               {uploadItems.length > 0 ? (
-                <div className="mt-5 grid gap-3">
+                <div className="mt-5 grid gap-3.5">
                   {uploadItems.map((item) => (
                     <TaskCard
                       key={item.id}
@@ -498,7 +646,10 @@ export default function Home({ searchParams }: HomeProps) {
                   ))}
                 </div>
               ) : (
-                <EmptyList label={uploadLoading ? "正在读取上传视频…" : "暂无上传视频"} />
+                <EmptyList
+                  hint="选择或拖拽本地视频文件即可上传并在网页内播放"
+                  label={uploadLoading ? "正在读取上传视频…" : "暂无上传视频"}
+                />
               )}
             </section>
           </>
@@ -511,51 +662,77 @@ export default function Home({ searchParams }: HomeProps) {
   );
 }
 
+function ErrorBanner({ message }: { message: string }) {
+  return (
+    <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-4 py-3 text-sm text-[var(--color-danger)]">
+      <AlertIcon />
+      <span className="min-w-0 [overflow-wrap:anywhere]">{message}</span>
+    </div>
+  );
+}
+
 function TabButton({
   active,
   count,
+  icon,
   label,
   onClick,
 }: {
   active: boolean;
   count: number;
+  icon: ReactNode;
   label: string;
   onClick: () => void;
 }) {
   return (
     <button
       aria-pressed={active}
-      className={`flex min-h-14 w-full items-center justify-center rounded-lg px-4 py-3 text-base font-semibold transition sm:min-h-16 sm:text-lg ${
+      className={`flex min-h-12 w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition sm:min-h-[52px] sm:text-base ${
         active
-          ? "bg-[var(--color-ink)] text-white shadow-sm"
-          : "text-[var(--color-muted)] hover:bg-[var(--color-panel)] hover:text-[var(--color-fg)]"
+          ? "bg-[var(--color-panel)] text-[var(--color-fg)] shadow-sm ring-1 ring-black/5"
+          : "text-[var(--color-muted)] hover:bg-white/70 hover:text-[var(--color-fg)]"
       }`}
       onClick={onClick}
       type="button"
     >
-      {label}
-      <span className="ml-2 tabular-nums">{count}</span>
+      <span className={active ? "text-[var(--color-brand)]" : "text-[var(--color-subtle)]"}>{icon}</span>
+      <span>{label}</span>
+      <span
+        className={`rounded-full px-2 py-0.5 text-xs font-medium tabular-nums ${
+          active
+            ? "bg-[var(--color-brand-tint)] text-[var(--color-brand)]"
+            : "bg-[var(--color-border)] text-[var(--color-muted)]"
+        }`}
+      >
+        {count}
+      </span>
     </button>
   );
 }
 
 function ListHeader({ loading, title, total }: { loading: boolean; title: string; total: number }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h2 className="text-lg font-semibold">{title}</h2>
-        <p className="status-line text-sm text-[var(--color-muted)]">
-          {loading ? "读取中" : `${total} 条记录`}
-        </p>
+    <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--color-border)] pb-3.5">
+      <div className="flex items-baseline gap-2.5">
+        <h2 className="text-base font-semibold tracking-tight text-[var(--color-fg)] sm:text-lg">
+          {title}
+        </h2>
+        <span className="text-xs font-medium text-[var(--color-muted)] tabular-nums sm:text-sm">
+          {loading ? "读取中…" : `共 ${total} 条`}
+        </span>
       </div>
     </div>
   );
 }
 
-function EmptyList({ label }: { label: string }) {
+function EmptyList({ label, hint }: { label: string; hint?: string }) {
   return (
-    <div className="mt-5 grid min-h-[320px] place-items-center rounded-md border border-dashed border-[var(--color-border)] bg-[var(--color-surface)] text-sm text-[var(--color-muted)]">
-      {label}
+    <div className="mt-5 flex min-h-[280px] flex-col items-center justify-center rounded-xl border border-dashed border-[var(--color-border-strong)] bg-[var(--color-bg)] px-4 py-10 text-center">
+      <div className="mb-3 grid h-12 w-12 place-items-center rounded-2xl bg-white text-[var(--color-subtle)] shadow-sm ring-1 ring-[var(--color-border)]">
+        <FilmIcon className="h-6 w-6" />
+      </div>
+      <p className="text-sm font-medium text-[var(--color-fg)]">{label}</p>
+      {hint ? <p className="mt-1 text-xs text-[var(--color-muted)]">{hint}</p> : null}
     </div>
   );
 }
@@ -582,47 +759,72 @@ function TaskCard({
   const canChooseFormat = item.status === "parsed" && item.formats && item.formats.length > 0;
   const canDownload = item.status === "parsed" || item.status === "failed";
   const isActive = item.status === "parsing" || item.status === "pending" || item.status === "running";
+  const isPlayable = item.status === "done" && Boolean(item.fileId);
+  const progressValue = Math.round(item.progress || 0);
 
   return (
-    <article className="grid gap-3 rounded-md border border-[var(--color-border)] bg-white p-3 lg:grid-cols-[140px_minmax(0,1fr)_220px] lg:items-start">
-      <Thumbnail src={item.thumbnail} />
+    <article className="group grid gap-4 rounded-xl border border-[var(--color-border)] bg-white p-3.5 transition hover:border-[var(--color-border-strong)] hover:shadow-[0_4px_14px_rgba(15,23,20,0.06)] lg:grid-cols-[176px_minmax(0,1fr)_212px] lg:items-start">
+      <Thumbnail
+        duration={item.duration}
+        onPlay={isPlayable && !deleting ? onPlay : undefined}
+        playable={isPlayable}
+        src={item.thumbnail}
+      />
 
-      <div className="min-w-0">
-        <h3 className="line-clamp-2 min-w-0 [overflow-wrap:anywhere] text-base font-semibold leading-6">
-          {item.title}
-        </h3>
-        <div className="mt-2 flex flex-wrap gap-2 text-xs text-[var(--color-muted)]">
-          <span className="rounded-md border border-[var(--color-border)] px-2 py-1">
-            {statusLabel(item.status)}
-          </span>
-          <span className="rounded-md border border-[var(--color-border)] px-2 py-1">
-            {item.duration ? formatDuration(item.duration) : "未知时长"}
-          </span>
-          <span className="rounded-md border border-[var(--color-border)] px-2 py-1">
-            {item.fileSize ? formatBytes(item.fileSize) : item.formats ? `${item.formats.length} formats` : "-"}
-          </span>
-          <span className="rounded-md border border-[var(--color-border)] px-2 py-1">
-            {new Date(item.updatedAt).toLocaleString()}
-          </span>
+      <div className="min-w-0 flex flex-col justify-between">
+        <div>
+          <h3 className="line-clamp-2 min-w-0 [overflow-wrap:anywhere] text-base font-semibold leading-snug text-[var(--color-fg)]">
+            {item.title}
+          </h3>
+
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs">
+            <StatusBadge status={item.status} />
+            <span className="inline-flex items-center rounded-md bg-[var(--color-bg)] px-2 py-0.5 text-[var(--color-muted)] tabular-nums">
+              {item.duration ? formatDuration(item.duration) : "未知时长"}
+            </span>
+            <span className="inline-flex items-center rounded-md bg-[var(--color-bg)] px-2 py-0.5 text-[var(--color-muted)] tabular-nums">
+              {item.fileSize ? formatBytes(item.fileSize) : item.formats ? `${item.formats.length} 个格式` : "-"}
+            </span>
+            <span className="inline-flex items-center rounded-md bg-[var(--color-bg)] px-2 py-0.5 text-[var(--color-muted)] tabular-nums">
+              {new Date(item.updatedAt).toLocaleString()}
+            </span>
+          </div>
+
+          {item.url ? (
+            <p className="mt-2 truncate font-mono text-[11px] text-[var(--color-subtle)]" title={item.url}>
+              {item.url}
+            </p>
+          ) : null}
+
+          {item.error ? (
+            <div className="mt-2.5 flex items-start gap-1.5 rounded-lg border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-2.5 py-1.5 text-xs text-[var(--color-danger)]">
+              <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 [overflow-wrap:anywhere]">{item.error}</span>
+            </div>
+          ) : null}
         </div>
-        {item.url ? <p className="mt-2 truncate text-xs text-[var(--color-muted)]">{item.url}</p> : null}
-        {item.error ? (
-          <p className="mt-2 [overflow-wrap:anywhere] text-xs text-[var(--color-danger)]">{item.error}</p>
-        ) : null}
+
         {isActive ? (
-          <div className="mt-3 h-2 overflow-hidden rounded-full bg-[var(--color-track)]">
-            <div
-              className="h-full rounded-full bg-[var(--color-success)] transition-[width] duration-300"
-              style={{ width: `${Math.max(6, Math.min(100, item.progress || 8))}%` }}
-            />
+          <div className="mt-3">
+            <div className="mb-1 flex items-center justify-between text-xs text-[var(--color-muted)]">
+              <span>{statusLabel(item.status)}</span>
+              <span className="font-medium text-[var(--color-brand)] tabular-nums">{progressValue}%</span>
+            </div>
+            <div className="h-2 overflow-hidden rounded-full bg-[var(--color-track)]">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-[var(--color-brand)] to-[var(--color-success)] transition-[width] duration-300"
+                style={{ width: `${Math.max(6, Math.min(100, item.progress || 8))}%` }}
+              />
+            </div>
           </div>
         ) : null}
       </div>
 
-      <div className="grid min-w-0 gap-2 lg:w-[220px]">
+      <div className="grid min-w-0 gap-2 lg:w-[212px]">
         {canChooseFormat ? (
           <select
-            className="h-11 w-full rounded-md border border-[var(--color-border)] bg-white px-3 text-sm outline-none transition focus:border-[var(--color-brand)] focus:ring-4 focus:ring-[var(--color-brand-soft)]"
+            aria-label="选择清晰度"
+            className="h-10 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] px-3 text-xs font-medium text-[var(--color-fg)] outline-none transition focus:border-[var(--color-brand)] focus:bg-white focus:ring-4 focus:ring-[var(--color-brand-soft)] sm:text-sm"
             disabled={deleting}
             value={selectedFormat}
             onChange={(event) => onFormatChange(event.target.value)}
@@ -635,56 +837,117 @@ function TaskCard({
           </select>
         ) : null}
 
-        {item.status === "done" && item.fileId ? (
-          <>
+        {isPlayable ? (
+          <div className="grid grid-cols-2 gap-2 lg:grid-cols-1">
             <button
-              className="min-h-11 rounded-md bg-[var(--color-ink)] px-4 text-sm font-medium text-white transition hover:bg-black"
+              className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-[var(--color-ink)] px-3.5 text-sm font-medium text-white shadow-sm transition hover:bg-[var(--color-ink-hover)] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
               disabled={deleting}
               onClick={onPlay}
               type="button"
             >
-              播放
+              <PlayIcon />
+              <span>播放</span>
             </button>
             <a
-              className="flex min-h-11 items-center justify-center rounded-md bg-[var(--color-brand)] px-4 text-sm font-medium text-white transition hover:bg-[var(--color-brand-strong)]"
+              className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-[var(--color-brand)] px-3.5 text-sm font-medium text-white shadow-sm transition hover:bg-[var(--color-brand-strong)] active:scale-[0.98] ${
+                deleting ? "pointer-events-none opacity-50" : ""
+              }`}
               href={`/api/file/${item.fileId}`}
               aria-disabled={deleting}
-              onClick={(event) => { if (deleting) event.preventDefault(); }}
+              onClick={(event) => {
+                if (deleting) event.preventDefault();
+              }}
             >
-              下载文件
+              <DownloadIcon />
+              <span>下载文件</span>
             </a>
-          </>
+          </div>
         ) : canDownload ? (
           <button
-            className="min-h-11 rounded-md bg-[var(--color-ink)] px-4 text-sm font-medium text-white transition hover:bg-black"
+            className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-[var(--color-ink)] px-3.5 text-sm font-medium text-white shadow-sm transition hover:bg-[var(--color-ink-hover)] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
             disabled={deleting}
             onClick={onDownload}
             type="button"
           >
-            {item.status === "failed" ? "重试下载" : "加入下载队列"}
+            <DownloadIcon />
+            <span>{item.status === "failed" ? "重试下载" : "加入下载队列"}</span>
           </button>
         ) : item.status === "parse_failed" ? (
           <button
-            className="min-h-11 rounded-md border border-[var(--color-border)] px-4 text-sm font-medium transition hover:bg-[var(--color-surface)]"
+            className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] bg-white px-3.5 text-sm font-medium text-[var(--color-fg)] transition hover:bg-[var(--color-bg)] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
             disabled={deleting}
             onClick={onRetryParse}
             type="button"
           >
-            重新解析
+            <RefreshIcon spinning={false} />
+            <span>重新解析</span>
           </button>
-        ) : (
-          <span className="text-right text-sm text-[var(--color-muted)]">{Math.round(item.progress)}%</span>
-        )}
+        ) : null}
+
         <button
-          className="min-h-11 rounded-md border border-[var(--color-danger-border)] px-4 text-sm font-medium text-[var(--color-danger)] transition hover:bg-[var(--color-danger-bg)] disabled:cursor-not-allowed disabled:opacity-50"
+          className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-transparent bg-[var(--color-bg)] px-3.5 text-xs font-medium text-[var(--color-muted)] transition hover:border-[var(--color-danger-border)] hover:bg-[var(--color-danger-bg)] hover:text-[var(--color-danger)] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
           disabled={deleting}
           onClick={onDelete}
           type="button"
         >
-          {deleting ? "删除中…" : "删除"}
+          <TrashIcon />
+          <span>{deleting ? "删除中…" : "删除"}</span>
         </button>
       </div>
     </article>
+  );
+}
+
+function StatusBadge({ status }: { status: RecordStatus }) {
+  const styles: Record<RecordStatus, { badge: string; dot: string; pulse?: boolean }> = {
+    created: {
+      badge: "border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-muted)]",
+      dot: "bg-[var(--color-subtle)]",
+    },
+    parsing: {
+      badge: "border-[var(--color-info-border)] bg-[var(--color-info-bg)] text-[var(--color-info)]",
+      dot: "bg-[var(--color-info)]",
+      pulse: true,
+    },
+    parsed: {
+      badge: "border-[var(--color-info-border)] bg-[var(--color-info-bg)] text-[var(--color-info)]",
+      dot: "bg-[var(--color-info)]",
+    },
+    parse_failed: {
+      badge: "border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] text-[var(--color-danger)]",
+      dot: "bg-[var(--color-danger)]",
+    },
+    pending: {
+      badge: "border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] text-[var(--color-warning)]",
+      dot: "bg-[var(--color-warning)]",
+    },
+    running: {
+      badge: "border-[var(--color-brand-soft)] bg-[var(--color-brand-tint)] text-[var(--color-brand)]",
+      dot: "bg-[var(--color-brand)]",
+      pulse: true,
+    },
+    done: {
+      badge: "border-[var(--color-success-border)] bg-[var(--color-success-bg)] text-[var(--color-success)]",
+      dot: "bg-[var(--color-success)]",
+    },
+    failed: {
+      badge: "border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] text-[var(--color-danger)]",
+      dot: "bg-[var(--color-danger)]",
+    },
+  };
+
+  const style = styles[status];
+
+  return (
+    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-medium ${style.badge}`}>
+      <span className="relative flex h-1.5 w-1.5">
+        {style.pulse ? (
+          <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-75 ${style.dot}`} />
+        ) : null}
+        <span className={`relative inline-flex h-1.5 w-1.5 rounded-full ${style.dot}`} />
+      </span>
+      <span>{statusLabel(status)}</span>
+    </span>
   );
 }
 
@@ -704,17 +967,42 @@ function PlayerDialog({ item, onClose }: { item: HistoryItem; onClose: () => voi
   }
 
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/70 px-4 py-6">
-      <div className="w-full max-w-5xl overflow-hidden rounded-lg border border-[var(--color-border)] bg-[var(--color-panel)] shadow-2xl">
-        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-[var(--color-border)] px-4 py-3">
-          <h2 className="min-w-0 truncate text-base font-semibold">{item.title}</h2>
-          <button
-            className="min-h-11 rounded-md border border-[var(--color-border)] px-4 text-sm font-medium transition hover:bg-[var(--color-surface)]"
-            onClick={onClose}
-            type="button"
-          >
-            关闭
-          </button>
+    <div
+      className="fixed inset-0 z-50 grid place-items-center bg-black/75 px-4 py-6 backdrop-blur-sm"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={item.title}
+    >
+      <div
+        className="animate-modal-in w-full max-w-5xl overflow-hidden rounded-2xl border border-white/10 bg-[#141716] text-white shadow-2xl"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-3 border-b border-white/10 px-5 py-3.5">
+          <div className="min-w-0">
+            <h2 className="truncate text-sm font-semibold text-white sm:text-base">{item.title}</h2>
+            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-white/60 tabular-nums">
+              {item.duration ? <span>{formatDuration(item.duration)}</span> : null}
+              {item.fileSize ? <span>{formatBytes(item.fileSize)}</span> : null}
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <a
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-white/10 px-3 text-xs font-medium text-white transition hover:bg-white/20 sm:text-sm"
+              href={`/api/file/${item.fileId}`}
+            >
+              <DownloadIcon />
+              <span className="hidden sm:inline">下载文件</span>
+            </a>
+            <button
+              className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-3 text-xs font-medium text-white/90 transition hover:bg-white/15 sm:text-sm"
+              onClick={onClose}
+              type="button"
+            >
+              <CloseIcon />
+              <span>关闭</span>
+            </button>
+          </div>
         </div>
         <div className="bg-black">
           <video
@@ -731,33 +1019,189 @@ function PlayerDialog({ item, onClose }: { item: HistoryItem; onClose: () => voi
   );
 }
 
-function Thumbnail({ src }: { src?: string }) {
+function Thumbnail({
+  src,
+  duration,
+  playable,
+  onPlay,
+}: {
+  src?: string;
+  duration?: number;
+  playable?: boolean;
+  onPlay?: () => void;
+}) {
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     setFailed(false);
   }, [src]);
 
-  if (!src || failed) {
-    return (
-      <div className="aspect-video overflow-hidden rounded-md border border-[var(--color-border)] bg-[var(--color-surface)]">
-        <div className="grid h-full place-items-center text-xs text-[var(--color-muted)]">Video</div>
+  const content =
+    !src || failed ? (
+      <div className="grid h-full w-full place-items-center bg-gradient-to-br from-[var(--color-surface)] to-[var(--color-bg)] text-[var(--color-subtle)]">
+        <FilmIcon className="h-7 w-7 opacity-60" />
       </div>
+    ) : (
+      <>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          alt=""
+          className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
+          decoding="async"
+          loading="lazy"
+          onError={() => setFailed(true)}
+          src={src}
+        />
+      </>
+    );
+
+  const badge = duration ? (
+    <span className="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/75 px-1.5 py-0.5 text-[11px] font-medium text-white backdrop-blur-sm tabular-nums">
+      {formatDuration(duration)}
+    </span>
+  ) : null;
+
+  if (playable && onPlay) {
+    return (
+      <button
+        aria-label="播放视频"
+        className="group/thumb relative aspect-video w-full overflow-hidden rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-left outline-none focus-visible:ring-4 focus-visible:ring-[var(--color-brand-soft)]"
+        onClick={onPlay}
+        type="button"
+      >
+        {content}
+        <span className="absolute inset-0 grid place-items-center bg-black/0 transition group-hover/thumb:bg-black/30">
+          <span className="grid h-10 w-10 scale-90 place-items-center rounded-full bg-black/70 text-white opacity-0 shadow-lg backdrop-blur-sm transition group-hover/thumb:scale-100 group-hover/thumb:opacity-100">
+            <PlayIcon className="h-4 w-4 translate-x-0.5" />
+          </span>
+        </span>
+        {badge}
+      </button>
     );
   }
 
   return (
-    <div className="aspect-video overflow-hidden rounded-md border border-[var(--color-border)] bg-[var(--color-surface)]">
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        alt=""
-        className="h-full w-full object-cover"
-        decoding="async"
-        loading="lazy"
-        onError={() => setFailed(true)}
-        src={src}
-      />
+    <div className="relative aspect-video w-full overflow-hidden rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]">
+      {content}
+      {badge}
     </div>
+  );
+}
+
+function BrandIcon() {
+  return (
+    <svg aria-hidden="true" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14" />
+    </svg>
+  );
+}
+
+function RefreshIcon({ spinning }: { spinning: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      className={`h-4 w-4 ${spinning ? "animate-spin" : ""}`}
+      fill="none"
+      viewBox="0 0 24 24"
+      stroke="currentColor"
+      strokeWidth={2}
+    >
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M4 4v5h5M20 20v-5h-5M5.6 15A7 7 0 0 0 18.4 15M18.4 9A7 7 0 0 0 5.6 9"
+      />
+    </svg>
+  );
+}
+
+function DownloadTabIcon() {
+  return (
+    <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v12m0 0-4-4m4 4 4-4M4 19h16" />
+    </svg>
+  );
+}
+
+function UploadTabIcon() {
+  return (
+    <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 16V4m0 0-4 4m4-4 4 4M4 19h16" />
+    </svg>
+  );
+}
+
+function UploadCloudIcon() {
+  return (
+    <svg aria-hidden="true" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M7 16a4 4 0 0 1-.88-7.903A5 5 0 1 1 15.9 6L16 6a5 5 0 0 1 1 9.9M12 12v8m0-8-3 3m3-3 3 3"
+      />
+    </svg>
+  );
+}
+
+function SparkIcon() {
+  return (
+    <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+    </svg>
+  );
+}
+
+function PlayIcon({ className = "h-4 w-4" }: { className?: string }) {
+  return (
+    <svg aria-hidden="true" className={className} fill="currentColor" viewBox="0 0 24 24">
+      <path d="M8 5.14v14l11-7-11-7Z" />
+    </svg>
+  );
+}
+
+function DownloadIcon() {
+  return (
+    <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 5v10m0 0-3.5-3.5M12 15l3.5-3.5M5 19h14" />
+    </svg>
+  );
+}
+
+function TrashIcon() {
+  return (
+    <svg aria-hidden="true" className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M6 7h12m-9 0V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m-7 0 1 12a1 1 0 0 0 1 1h4a1 1 0 0 0 1-1l1-12"
+      />
+    </svg>
+  );
+}
+
+function FilmIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
+  return (
+    <svg aria-hidden="true" className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="M7 5v14M17 5v14M3 9h4M17 9h4M3 15h4M17 15h4" />
+    </svg>
+  );
+}
+
+function AlertIcon({ className = "h-4 w-4 shrink-0 mt-0.5" }: { className?: string }) {
+  return (
+    <svg aria-hidden="true" className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <circle cx="12" cy="12" r="9" />
+      <path strokeLinecap="round" d="M12 8v4m0 4h.01" />
+    </svg>
+  );
+}
+
+function CloseIcon() {
+  return (
+    <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M6 6l12 12M18 6 6 18" />
+    </svg>
   );
 }
 
