@@ -1,7 +1,7 @@
 "use client";
 
 import { ChangeEvent, DragEvent, FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import type { ApiResponse, HistoryItem, RecordStatus } from "@/lib/types";
+import type { ApiResponse, DependencyStatus, DependencyTarget, HistoryItem, RecordStatus } from "@/lib/types";
 
 type ActiveTab = "download" | "upload";
 
@@ -31,6 +31,12 @@ export default function Home({ searchParams }: HomeProps) {
   const [uploadError, setUploadError] = useState("");
   const [uploadFiles, setUploadFiles] = useState<File[]>([]);
   const [playingItem, setPlayingItem] = useState<HistoryItem | null>(null);
+  const [deps, setDeps] = useState<DependencyStatus | null>(null);
+  const [depsBusy, setDepsBusy] = useState(false);
+  const [depsError, setDepsError] = useState("");
+  const [depsNotice, setDepsNotice] = useState("");
+  const [showDepsModal, setShowDepsModal] = useState(false);
+  const [dismissedUpdate, setDismissedUpdate] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeCount = useMemo(
@@ -62,6 +68,7 @@ export default function Home({ searchParams }: HomeProps) {
   useEffect(() => {
     void loadTasks();
     void loadUploads();
+    void loadDependencies();
   }, []);
 
   useEffect(() => {
@@ -134,6 +141,56 @@ export default function Home({ searchParams }: HomeProps) {
       setUploadError(listFailure instanceof Error ? listFailure.message : "读取上传列表失败");
     } finally {
       setUploadLoading(false);
+    }
+  }
+
+  async function loadDependencies(force = false) {
+    try {
+      const response = await fetch(force ? "/api/dependencies?force=1" : "/api/dependencies");
+      if (!response.ok) return;
+      const payload = (await response.json()) as ApiResponse<DependencyStatus>;
+      if (!payload.ok) return;
+      setDeps(payload.data);
+      if (!payload.data.ready) {
+        setShowDepsModal(true);
+      }
+    } catch {
+      // 依赖检测不阻塞主页面使用
+    }
+  }
+
+  async function handleDependencyAction(target: DependencyTarget) {
+    setDepsError("");
+    setDepsNotice("");
+    setDepsBusy(true);
+    try {
+      const response = await fetch("/api/dependencies", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target }),
+      });
+      const payload = (await response.json()) as ApiResponse<DependencyStatus>;
+      if (!response.ok || !payload.ok) {
+        setDepsError(payload.ok ? "安装或更新依赖失败" : payload.error.detail || payload.error.message);
+        return;
+      }
+      setDeps(payload.data);
+      if (payload.data.ready) {
+        setShowDepsModal(false);
+      }
+      if (target === "ytdlp") {
+        setDepsNotice(
+          payload.data.ytdlp.version
+            ? `yt-dlp 已更新至 ${payload.data.ytdlp.version}`
+            : "yt-dlp 更新完成",
+        );
+      } else if (payload.data.ready) {
+        setDepsNotice("运行依赖（yt-dlp 与 ffmpeg）已安装就绪");
+      }
+    } catch (actionError) {
+      setDepsError(actionError instanceof Error ? actionError.message : "网络异常，请重试");
+    } finally {
+      setDepsBusy(false);
     }
   }
 
@@ -411,6 +468,83 @@ export default function Home({ searchParams }: HomeProps) {
           </button>
         </header>
 
+        {deps && !deps.ready && !showDepsModal ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] px-4 py-3 text-sm text-[var(--color-warning)]">
+            <div className="flex min-w-0 items-center gap-2">
+              <AlertIcon className="h-4 w-4 shrink-0" />
+              <span className="min-w-0">
+                检测到运行依赖未就绪（
+                {[
+                  !deps.ytdlp.installed ? "缺少 yt-dlp" : null,
+                  !deps.ffmpeg.installed
+                    ? "缺少 ffmpeg"
+                    : !deps.ffmpeg.hasH264
+                      ? "ffmpeg 缺少 H.264 解码器"
+                      : null,
+                ]
+                  .filter(Boolean)
+                  .join("、")}
+                ），点击即可下载安装。
+              </span>
+            </div>
+            <button
+              className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--color-warning)] px-3.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
+              disabled={depsBusy}
+              onClick={() => setShowDepsModal(true)}
+              type="button"
+            >
+              <DownloadIcon />
+              <span>下载安装依赖</span>
+            </button>
+          </div>
+        ) : null}
+
+        {deps?.ready && deps.ytdlp.hasUpdate && !dismissedUpdate ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--color-info-border)] bg-[var(--color-info-bg)] px-4 py-3 text-sm text-[var(--color-info)]">
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span className="font-medium">
+                检测到 yt-dlp 有新版本（{deps.ytdlp.version} → {deps.ytdlp.latestVersion}），升级可减少 YouTube 等平台解析失败
+              </span>
+              {depsError ? (
+                <span className="text-xs text-[var(--color-danger)]">{depsError}</span>
+              ) : null}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[var(--color-brand)] px-3.5 text-xs font-semibold text-white transition hover:bg-[var(--color-brand-strong)] disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
+                disabled={depsBusy}
+                onClick={() => void handleDependencyAction("ytdlp")}
+                type="button"
+              >
+                <RefreshIcon spinning={depsBusy} />
+                <span>{depsBusy ? "更新中…" : "立即更新"}</span>
+              </button>
+              <button
+                className="inline-flex min-h-9 items-center rounded-lg px-2.5 text-xs font-medium text-[var(--color-muted)] transition hover:bg-white/70 hover:text-[var(--color-fg)] sm:text-sm"
+                disabled={depsBusy}
+                onClick={() => setDismissedUpdate(true)}
+                type="button"
+              >
+                暂不提示
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {depsNotice ? (
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--color-success-border)] bg-[var(--color-success-bg)] px-4 py-3 text-sm text-[var(--color-success)]">
+            <span className="font-medium">{depsNotice}</span>
+            <button
+              aria-label="关闭提示"
+              className="rounded-lg p-1 text-[var(--color-success)] transition hover:bg-white/60"
+              onClick={() => setDepsNotice("")}
+              type="button"
+            >
+              <CloseIcon />
+            </button>
+          </div>
+        ) : null}
+
         <nav
           aria-label="页面功能"
           className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5"
@@ -657,8 +791,146 @@ export default function Home({ searchParams }: HomeProps) {
         {playingItem?.fileId ? (
           <PlayerDialog item={playingItem} onClose={() => setPlayingItem(null)} />
         ) : null}
+        {deps && !deps.ready && showDepsModal ? (
+          <DependencyDialog
+            busy={depsBusy}
+            deps={deps}
+            error={depsError}
+            onClose={() => {
+              if (!depsBusy) {
+                setShowDepsModal(false);
+              }
+            }}
+            onInstall={() => void handleDependencyAction("all")}
+          />
+        ) : null}
       </div>
     </main>
+  );
+}
+
+function DependencyDialog({
+  deps,
+  busy,
+  error,
+  onInstall,
+  onClose,
+}: {
+  deps: DependencyStatus;
+  busy: boolean;
+  error: string;
+  onInstall: () => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !busy) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [busy, onClose]);
+
+  const ffmpegStatusText = !deps.ffmpeg.installed
+    ? "未安装"
+    : !deps.ffmpeg.hasH264
+      ? "缺少 H.264 解码器"
+      : `已就绪${deps.ffmpeg.version ? ` (${deps.ffmpeg.version})` : ""}`;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 grid place-items-center bg-black/50 px-4 py-6 backdrop-blur-sm"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="运行依赖检查"
+    >
+      <div
+        className="animate-modal-in w-full max-w-lg overflow-hidden rounded-2xl border border-[var(--color-border)] bg-[var(--color-panel)] p-6 text-[var(--color-fg)] shadow-2xl"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold tracking-tight">需要下载运行依赖</h2>
+            <p className="mt-1 text-sm text-[var(--color-muted)]">
+              视频解析、下载与合并依赖以下组件，点击下方按钮即可自动下载安装。
+            </p>
+          </div>
+          <button
+            aria-label="关闭"
+            className="rounded-lg p-1.5 text-[var(--color-muted)] transition hover:bg-[var(--color-bg)] hover:text-[var(--color-fg)] disabled:opacity-40"
+            disabled={busy}
+            onClick={onClose}
+            type="button"
+          >
+            <CloseIcon />
+          </button>
+        </div>
+
+        <div className="mt-5 grid gap-3">
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] px-4 py-3">
+            <div className="min-w-0">
+              <div className="text-sm font-semibold">yt-dlp</div>
+              <p className="text-xs text-[var(--color-muted)]">用于解析视频链接并下载音视频流</p>
+            </div>
+            <span
+              className={`shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
+                deps.ytdlp.installed
+                  ? "border-[var(--color-success-border)] bg-[var(--color-success-bg)] text-[var(--color-success)]"
+                  : "border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] text-[var(--color-danger)]"
+              }`}
+            >
+              {deps.ytdlp.installed ? `已就绪${deps.ytdlp.version ? ` (${deps.ytdlp.version})` : ""}` : "未安装"}
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] px-4 py-3">
+            <div className="min-w-0">
+              <div className="text-sm font-semibold">ffmpeg</div>
+              <p className="text-xs text-[var(--color-muted)]">用于合并音视频、提取封面和视频时长</p>
+            </div>
+            <span
+              className={`shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
+                deps.ffmpeg.installed && deps.ffmpeg.hasH264
+                  ? "border-[var(--color-success-border)] bg-[var(--color-success-bg)] text-[var(--color-success)]"
+                  : "border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] text-[var(--color-danger)]"
+              }`}
+            >
+              {ffmpegStatusText}
+            </span>
+          </div>
+        </div>
+
+        {busy ? (
+          <p className="mt-4 text-xs text-[var(--color-brand)]">
+            正在下载并安装依赖，首次安装可能需要 1～2 分钟，请勿关闭页面…
+          </p>
+        ) : null}
+
+        {error ? <ErrorBanner message={error} /> : null}
+
+        <div className="mt-6 flex flex-wrap items-center justify-end gap-2.5">
+          <button
+            className="min-h-10 rounded-xl border border-[var(--color-border)] bg-white px-4 text-sm font-medium text-[var(--color-fg)] transition hover:bg-[var(--color-bg)] disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={busy}
+            onClick={onClose}
+            type="button"
+          >
+            稍后再说
+          </button>
+          <button
+            className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-[var(--color-brand)] px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-[var(--color-brand-strong)] disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={busy}
+            onClick={onInstall}
+            type="button"
+          >
+            {busy ? <RefreshIcon spinning /> : <DownloadIcon />}
+            <span>{busy ? "正在下载安装…" : "一键下载安装"}</span>
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 

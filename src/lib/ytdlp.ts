@@ -1,10 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { parseAlibabaWithBrowser, isAlibabaUrl } from "./alibaba-browser";
 import { isBbibiUrl, resolveBbibi } from "./bbibi";
 import { parseDouyinWithBrowser, isDouyinUrl } from "./douyin-browser";
-import type { BrowserMedia, VideoFormat, VideoInfo } from "./types";
+import type { BrowserMedia, DependencyStatus, DependencyTarget, VideoFormat, VideoInfo } from "./types";
 
 type RunResult = {
   stdout: string;
@@ -385,6 +386,10 @@ function normalizeYtdlpError(message: string): string {
     ].join(" ");
   }
 
+  if (message.includes("[youtube]") && message.includes("Requested format is not available")) {
+    return "YouTube 视频格式解析失败：可能是 yt-dlp 版本过旧导致无法解出视频流，请更新 yt-dlp 后重试。";
+  }
+
   return message;
 }
 
@@ -469,4 +474,328 @@ function parseDestination(line: string): string | null {
   }
   const destination = line.match(/\[download]\s+Destination:\s+(.+)$/);
   return destination?.[1] || null;
+}
+
+const LATEST_VERSION_TTL_MS = 6 * 60 * 60 * 1000;
+const YTDLP_RELEASES_API = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest";
+const YTDLP_LINUX_BINARY_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp";
+
+let latestYtdlpCache: { version?: string; fetchedAt: number } | null = null;
+let activeDependencyJob: Promise<DependencyStatus> | null = null;
+
+export function __resetDependencyCacheForTest(): void {
+  latestYtdlpCache = null;
+  activeDependencyJob = null;
+}
+
+/**
+ * 比较点分数字版本号（如 "2026.10.26" vs "2026.11.23"）。
+ * 返回 -1 表示 current < latest，0 表示相等，1 表示 current > latest。
+ */
+export function compareVersions(current: string, latest: string): number {
+  const parse = (value: string) =>
+    value
+      .trim()
+      .replace(/^v/i, "")
+      .split(".")
+      .map((segment) => Number.parseInt(segment, 10) || 0);
+
+  const a = parse(current);
+  const b = parse(latest);
+  const length = Math.max(a.length, b.length);
+  for (let i = 0; i < length; i += 1) {
+    const left = a[i] ?? 0;
+    const right = b[i] ?? 0;
+    if (left < right) return -1;
+    if (left > right) return 1;
+  }
+  return 0;
+}
+
+export async function checkDependencies(options?: { force?: boolean }): Promise<DependencyStatus> {
+  const [ytdlpInfo, ffmpegInfo] = await Promise.all([probeYtdlp(), probeFfmpeg()]);
+
+  let latestVersion: string | undefined;
+  let hasUpdate = false;
+  if (ytdlpInfo.installed && ytdlpInfo.version) {
+    latestVersion = await fetchLatestYtdlpVersion(options?.force);
+    if (latestVersion) {
+      hasUpdate = compareVersions(ytdlpInfo.version, latestVersion) < 0;
+    }
+  }
+
+  return {
+    ytdlp: {
+      installed: ytdlpInfo.installed,
+      version: ytdlpInfo.version,
+      latestVersion,
+      hasUpdate,
+      installMethod: ytdlpInfo.installMethod,
+    },
+    ffmpeg: ffmpegInfo,
+    ready: ytdlpInfo.installed && ffmpegInfo.installed && ffmpegInfo.hasH264,
+    busy: Boolean(activeDependencyJob),
+    checkedAt: Date.now(),
+  };
+}
+
+export async function installOrUpdateDependency(
+  target: DependencyTarget = "all",
+): Promise<DependencyStatus> {
+  if (activeDependencyJob) {
+    return activeDependencyJob;
+  }
+
+  const job = (async () => {
+    const current = await checkDependencies({ force: false });
+
+    if (process.platform === "darwin") {
+      await runMacDependencyAction(target, current);
+    } else if (process.platform === "linux") {
+      await runLinuxDependencyAction(target, current);
+    } else {
+      throw new Error(`当前系统（${process.platform}）暂不支持一键安装，请手动安装 yt-dlp 与 ffmpeg`);
+    }
+
+    latestYtdlpCache = null;
+    return checkDependencies({ force: true });
+  })();
+
+  activeDependencyJob = job;
+  try {
+    return await job;
+  } finally {
+    if (activeDependencyJob === job) {
+      activeDependencyJob = null;
+    }
+  }
+}
+
+async function runMacDependencyAction(
+  target: DependencyTarget,
+  current: DependencyStatus,
+): Promise<void> {
+  const wantYtdlp = target === "all" || target === "ytdlp";
+  const wantFfmpeg = target === "all" || target === "ffmpeg";
+
+  // 独立二进制安装的 yt-dlp 优先用自带的 -U 更新
+  if (
+    wantYtdlp &&
+    current.ytdlp.installed &&
+    current.ytdlp.installMethod === "standalone" &&
+    !wantFfmpeg
+  ) {
+    await runBinary("yt-dlp", ["-U"]);
+    return;
+  }
+
+  const toInstall: string[] = [];
+  const toUpgrade: string[] = [];
+
+  if (wantYtdlp) {
+    if (!current.ytdlp.installed) {
+      toInstall.push("yt-dlp");
+    } else if (current.ytdlp.installMethod === "standalone") {
+      await runBinary("yt-dlp", ["-U"]);
+    } else if (current.ytdlp.hasUpdate || target === "ytdlp") {
+      toUpgrade.push("yt-dlp");
+    }
+  }
+
+  if (wantFfmpeg) {
+    if (!current.ffmpeg.installed || !current.ffmpeg.hasH264) {
+      toInstall.push("ffmpeg");
+    } else if (target === "ffmpeg") {
+      toUpgrade.push("ffmpeg");
+    }
+  }
+
+  if (toInstall.length === 0 && toUpgrade.length === 0) {
+    return;
+  }
+
+  const brewEnv = {
+    ...process.env,
+    NONINTERACTIVE: "1",
+    HOMEBREW_NO_ENV_HINTS: "1",
+  };
+
+  if (toInstall.length > 0) {
+    await runBrew(["install", ...toInstall], brewEnv);
+  }
+  if (toUpgrade.length > 0) {
+    await runBrew(["upgrade", ...toUpgrade], brewEnv);
+  }
+}
+
+async function runLinuxDependencyAction(
+  target: DependencyTarget,
+  current: DependencyStatus,
+): Promise<void> {
+  const wantYtdlp = target === "all" || target === "ytdlp";
+  const wantFfmpeg = target === "all" || target === "ffmpeg";
+
+  if (wantYtdlp) {
+    if (current.ytdlp.installed && current.ytdlp.installMethod === "standalone") {
+      await runBinary("yt-dlp", ["-U"]);
+    } else if (!current.ytdlp.installed || current.ytdlp.hasUpdate || target === "ytdlp") {
+      await downloadStandaloneYtdlp();
+    }
+  }
+
+  if (wantFfmpeg && (!current.ffmpeg.installed || !current.ffmpeg.hasH264)) {
+    throw new Error("Linux 安装完整版 ffmpeg 需要管理员权限，请在终端执行：bash scripts/setup.sh");
+  }
+}
+
+async function downloadStandaloneYtdlp(): Promise<void> {
+  const binDir = path.join(os.homedir(), ".local", "bin");
+  await fs.promises.mkdir(binDir, { recursive: true });
+  const targetPath = path.join(binDir, "yt-dlp");
+  const response = await fetch(YTDLP_LINUX_BINARY_URL, {
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!response.ok) {
+    throw new Error(`下载 yt-dlp 失败（HTTP ${response.status}）`);
+  }
+  const buffer = Buffer.from(await response.arrayBuffer());
+  await fs.promises.writeFile(targetPath, buffer, { mode: 0o755 });
+  await fs.promises.chmod(targetPath, 0o755);
+
+  const currentPath = process.env.PATH || "";
+  if (!currentPath.split(path.delimiter).includes(binDir)) {
+    process.env.PATH = `${binDir}${path.delimiter}${currentPath}`;
+  }
+}
+
+async function runBrew(args: string[], env: NodeJS.ProcessEnv): Promise<RunResult> {
+  try {
+    return await runBinary("brew", args, env);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      throw new Error("未检测到 Homebrew，请先安装 Homebrew（https://brew.sh）或手动安装依赖");
+    }
+    throw error;
+  }
+}
+
+async function probeYtdlp(): Promise<{
+  installed: boolean;
+  version?: string;
+  installMethod?: "homebrew" | "standalone" | "other";
+}> {
+  try {
+    const result = await runBinary("yt-dlp", ["--version"]);
+    const version = result.stdout.trim().split(/\r?\n/)[0]?.trim();
+    const installMethod = await detectYtdlpInstallMethod();
+    return { installed: true, version: version || undefined, installMethod };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { installed: false };
+    }
+    return { installed: false };
+  }
+}
+
+async function probeFfmpeg(): Promise<{
+  installed: boolean;
+  version?: string;
+  hasH264: boolean;
+}> {
+  try {
+    const versionRes = await runBinary("ffmpeg", ["-version"]);
+    const firstLine = versionRes.stdout.trim().split(/\r?\n/)[0] || "";
+    const match = firstLine.match(/ffmpeg version\s+([^\s]+)/i);
+    const version = match?.[1] || firstLine || undefined;
+    const decodersRes = await runBinary("ffmpeg", ["-hide_banner", "-decoders"]);
+    // 匹配带 H.264 视频解码器的行，如： " V....D h264                 H.264 / AVC ..."
+    const hasH264 = /^\s+V[A-Z.]{5}\s+h264\s/m.test(decodersRes.stdout);
+    return { installed: true, version, hasH264 };
+  } catch {
+    return { installed: false, hasH264: false };
+  }
+}
+
+async function detectYtdlpInstallMethod(): Promise<"homebrew" | "standalone" | "other"> {
+  try {
+    const whichCmd = process.platform === "win32" ? "where" : "which";
+    const result = await runBinary(whichCmd, ["yt-dlp"]);
+    const binPath = result.stdout.trim().split(/\r?\n/)[0]?.trim();
+    if (!binPath) return "other";
+    let realPath = binPath;
+    try {
+      realPath = fs.realpathSync(binPath);
+    } catch {
+      realPath = binPath;
+    }
+    if (realPath.includes("/homebrew/") || realPath.includes("/Cellar/")) {
+      return "homebrew";
+    }
+    if (
+      binPath === "/usr/local/bin/yt-dlp" ||
+      binPath.endsWith("/.local/bin/yt-dlp")
+    ) {
+      return "standalone";
+    }
+    return "other";
+  } catch {
+    return "other";
+  }
+}
+
+async function fetchLatestYtdlpVersion(force?: boolean): Promise<string | undefined> {
+  const now = Date.now();
+  if (!force && latestYtdlpCache && now - latestYtdlpCache.fetchedAt < LATEST_VERSION_TTL_MS) {
+    return latestYtdlpCache.version;
+  }
+
+  try {
+    const response = await fetch(YTDLP_RELEASES_API, {
+      headers: { Accept: "application/vnd.github+json" },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) {
+      return latestYtdlpCache?.version;
+    }
+    const payload = (await response.json()) as { tag_name?: string };
+    const version = payload.tag_name?.trim();
+    latestYtdlpCache = { version, fetchedAt: now };
+    return version;
+  } catch {
+    return latestYtdlpCache?.version;
+  }
+}
+
+function runBinary(
+  command: string,
+  args: string[],
+  env?: NodeJS.ProcessEnv,
+): Promise<RunResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: env || process.env,
+    });
+    let stdout = "";
+    let stderr = "";
+
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr?.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.on("error", (error: NodeJS.ErrnoException) => {
+      reject(error);
+    });
+    child.on("close", (code) => {
+      if (code === 0) {
+        resolve({ stdout, stderr });
+        return;
+      }
+      reject(new Error(stderr.trim() || stdout.trim() || `${command} 退出码 ${code}`));
+    });
+  });
 }

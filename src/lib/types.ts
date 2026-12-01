@@ -108,6 +108,26 @@ export type ParseRequest = {
   url?: unknown;
 };
 
+export type DependencyTarget = "all" | "ytdlp" | "ffmpeg";
+
+export type DependencyStatus = {
+  ytdlp: {
+    installed: boolean;
+    version?: string;
+    latestVersion?: string;
+    hasUpdate: boolean;
+    installMethod?: "homebrew" | "standalone" | "other";
+  };
+  ffmpeg: {
+    installed: boolean;
+    version?: string;
+    hasH264: boolean;
+  };
+  ready: boolean;
+  busy: boolean;
+  checkedAt: number;
+};
+
 export function ok<T>(data: T): ApiResponse<T> {
   return { ok: true, data };
 }

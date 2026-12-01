@@ -80,7 +80,7 @@
 | 5.2 | compose | 可选加 Redis | `docker-compose.yml` | P1 | ⬜ |
 | 5.3 | standalone | Next.js `output: "standalone"` 精简镜像 | `next.config.mjs` | P1 | ✅ |
 | 5.4 | 反向代理 | Nginx + 大文件下载超时 | `deploy/nginx.conf` | P1 | ⬜ |
-| 5.5 | yt-dlp 更新 | 定期拉新版应对平台变动 | `scripts/setup.sh` | P2 | ⬜ |
+| 5.5 | yt-dlp / ffmpeg 自动检测与更新 | 页面打开自动检测缺失依赖弹窗一键安装、`yt-dlp` 新版本提示一键更新 | `lib/ytdlp.ts`、`app/api/dependencies/route.ts`、`app/page.tsx` | P2 | ✅ |
 
 ## 阶段 6：可选增强
 

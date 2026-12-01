@@ -14,37 +14,20 @@ Video Downloader 是一个运行在自己电脑或服务器上的视频下载与
 
 ## 一、安装与启动
 
-### 1. 准备环境
+### 1. 直接启动（无需手动预装依赖）
 
-需要本机已安装 **Node.js 20+**，以及 `yt-dlp` 和 `ffmpeg`（支持 macOS / Linux）。
-
-先检查依赖是否齐全：
-
-```bash
-bash scripts/setup.sh --check
-```
-
-如果提示缺少 `yt-dlp` 或 `ffmpeg`，运行下面命令自动安装：
-
-```bash
-bash scripts/setup.sh
-```
-
-### 2. 启动程序
-
-首次运行先安装项目依赖：
+需要本机已安装 **Node.js 20+**。首次运行先安装项目依赖并启动服务：
 
 ```bash
 npm install
-```
-
-然后启动服务：
-
-```bash
 npm run dev
 ```
 
 启动成功后，在浏览器打开终端显示的地址（默认为 `http://localhost:3000`）。
+
+- **自动检测依赖**：打开网页时会自动检测本机是否已安装 `yt-dlp` 和完整版 `ffmpeg`。若缺少组件，页面会自动弹出提示框，点击 **「一键下载安装」** 即可自动完成安装。
+- **自动检测更新**：当 `yt-dlp` 发布新版本时，页面顶部会显示轻量更新提示，点击 **「立即更新」** 即可升级，减少 YouTube 等平台因规则变化导致的解析失败。
+- 如果习惯在终端手动安装或检查依赖，也可以执行 `bash scripts/setup.sh` / `bash scripts/setup.sh --check`。
 
 > 如果你需要下载 **YouTube / X** 等需要登录态的网站，推荐使用本机 Chrome 登录态模式启动：
 > ```bash
